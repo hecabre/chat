@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+services/node_modules/
+services/dist/
+services/*/node_modules/
+services/*/dist/
+services/*/npm-debug.log
+services/*/.env
+services/*/.env.*
+!services/*/.env.example
+.codex
+./evolution_postgres_data
+/evolution_postgres_data
+/postgres_data

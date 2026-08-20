@@ -1,0 +1,194 @@
+services:
+  microservice-security:
+    build: ./services/security-service
+    command: sh -c "npm ci && npm run dev"
+    ports:
+      - "3001:4000"
+    environment:
+      - NODE_ENV=development
+      - PORT=4000
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      - REDIS_SERVICE_URL=http://microservice-redis:4000
+      - CONFIG_SERVICE_URL=http://config-service:4000
+      - N8N_WEBHOOK_URL=http://n8n:5678
+    restart: always
+    depends_on:
+      n8n:
+        condition: service_started
+      redis:
+        condition: service_started
+    volumes:
+      - ./services/security-service:/app
+      - /app/node_modules
+    networks:
+      - dokploy-network
+
+  evolution-api:
+    image: evoapicloud/evolution-api:latest
+    restart: always
+    ports:
+      - "8080:8080"
+    environment:
+      - SERVER_PORT=8080
+      - AUTHENTICATION_API_KEY=${AUTHENTICATION_API_KEY:?AUTHENTICATION_API_KEY is required}
+      - AUTHENTICATION_TYPE=apikey
+      - CONSOLE_LEVEL=info
+      - DATABASE_ENABLED=true
+      - DATABASE_PROVIDER=postgresql
+      - DATABASE_CONNECTION_URI=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db-evolution:5432/${EVOLUTION_DB_NAME:-evolution_db}
+      - REDIS_ENABLED=true
+      - REDIS_URI=redis://:Dentarios20262026@redis:6379
+      - CACHE_REDIS_ENABLED=true
+      - CACHE_REDIS_URI=redis://:Dentarios20262026@redis:6379
+    volumes:
+      - evolution_instances_clean:/evolution/instances
+    depends_on:
+      db-evolution:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.evolution-router.rule=Host(`evolutionapi.dentarios.com.mx`)"
+      - "traefik.http.routers.evolution-router.entrypoints=websecure"
+      - "traefik.http.routers.evolution-router.tls=true"
+      - "traefik.http.routers.evolution-router.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.evolution-router.service=evolution-service"
+      - "traefik.http.services.evolution-service.loadbalancer.server.port=8080"
+      - "traefik.docker.network=dokploy-network"
+
+  microservice-redis:
+    build: ./services/redis-service
+    ports:
+      - "3002:4000"
+    volumes:
+      - ./services/redis-service:/app
+      - /app/node_modules
+    environment:
+      - NODE_ENV=development
+      - PORT=4000
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+    restart: always
+    depends_on:
+      - redis
+    networks:
+      - dokploy-network
+
+  buffer-service:
+    build: ./services/buffer-service
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      - BUFFER_WINDOW_SECONDS=8
+    restart: always
+    depends_on:
+      redis:
+        condition: service_started
+    networks:
+      - dokploy-network
+
+  redis:
+    image: redis:alpine
+    ports:
+      - "6379:6379"
+    restart: always
+    command: >
+      sh -c "redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+    networks:
+      - dokploy-network
+
+  db:
+    image: pgvector/pgvector:pg15
+    restart: always
+    volumes:
+      - main_db_clean:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/sql/init.sql
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_DB=${POSTGRES_DB_NAME:-chatn8n}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB_NAME:-chatn8n}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - dokploy-network
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    restart: always
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=chatn8n.dentarios.com.mx
+      - N8N_PORT=${N8N_PORT}
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://chatn8n.dentarios.com.mx
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=db
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB_NAME:-chatn8n}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - REDIS_HOST=redis
+    volumes:
+      - n8n_data_clean:/home/node/.n8n
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.n8n-router.rule=Host(`chatn8n.dentarios.com.mx`)"
+      - "traefik.http.routers.n8n-router.entrypoints=websecure"
+      - "traefik.http.routers.n8n-router.tls=true"
+      - "traefik.http.routers.n8n-router.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.n8n-router.service=n8n-service"
+      - "traefik.http.services.n8n-service.loadbalancer.server.port=5678"
+      - "traefik.docker.network=dokploy-network"
+
+  db-evolution:
+    image: postgres:15
+    restart: always
+    volumes:
+      - evolution_db_clean:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_DB=${EVOLUTION_DB_NAME:-evolution_db}
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${EVOLUTION_DB_NAME:-evolution_db}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - dokploy-network
+
+volumes:
+  n8n_data_clean:
+  evolution_instances_clean:
+  main_db_clean:
+  evolution_db_clean:
+
+networks:
+  dokploy-network:
+    external: true
